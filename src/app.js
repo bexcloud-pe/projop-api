@@ -25,6 +25,7 @@ const serviceCatalogRoutes = require('./routes/service-catalog.routes.js');
 const timesheetRoutes = require('./routes/timesheet.routes.js');
 const solutionCategoryRoutes = require('./routes/solution-category.routes.js');
 const childProjectsRoutes = require('./routes/child-projects.routes.js');
+const ticketAttachmentsRoutes = require('./routes/ticket-attachments.routes.js');
 // Uso de routers
 app.use(categoriesRouterTest);
 app.use(companyRouterTest);
@@ -35,6 +36,7 @@ app.use(timesheetRoutes);
 app.use(serviceCatalogRoutes);
 app.use(solutionCategoryRoutes);
 app.use(childProjectsRoutes);
+app.use(ticketAttachmentsRoutes);
 
 // Ruta raíz
 app.get('/', function(req, res) {
