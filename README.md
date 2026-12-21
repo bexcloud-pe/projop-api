@@ -73,6 +73,7 @@ projop-api/
 - `/company` — Compañías
 - `/categories` — Categorías
 - `/conf_items` — Configuration Items
+- `POST /tickets/:ticketId/attachments` — Sube adjuntos (multipart, campo `files` 1..5, máx. 10 MB c/u, opcional `uploadedBy`). Requiere `PROJOP_BASE_URL`, `PROJOP_REST_USER` y `PROJOP_REST_PASSWORD`
 
 Consulta los archivos de rutas en `src/routes/` para ver todos los endpoints disponibles.
 
