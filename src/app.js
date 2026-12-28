@@ -31,12 +31,14 @@ app.use(categoriesRouterTest);
 app.use(companyRouterTest);
 app.use(confItemsRouterTest);
 app.use(projectsRouterTest);
+// Mounted before ticketRoutes: GET /tickets/:id/attachments/:file would otherwise
+// match the 3-segment /tickets/:company_id/:fecha_inicial/:fecha_final route.
+app.use(ticketAttachmentsRoutes);
 app.use(ticketRoutes);
 app.use(timesheetRoutes);
 app.use(serviceCatalogRoutes);
 app.use(solutionCategoryRoutes);
 app.use(childProjectsRoutes);
-app.use(ticketAttachmentsRoutes);
 
 // Ruta raíz
 app.get('/', function(req, res) {

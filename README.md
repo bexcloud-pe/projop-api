@@ -74,6 +74,8 @@ projop-api/
 - `/categories` — Categorías
 - `/conf_items` — Configuration Items
 - `POST /tickets/:ticketId/attachments` — Sube adjuntos (multipart, campo `files` 1..5, máx. 10 MB c/u, opcional `uploadedBy`). Requiere `PROJOP_BASE_URL`, `PROJOP_REST_USER` y `PROJOP_REST_PASSWORD`
+- `GET /tickets/:ticketId/attachments?ownerUserId=` — Lista los adjuntos del ticket (`{ attachments: [{ name, displayName, extension, uploadedAt }] }`, más recientes primero). Mismas validaciones y ownership que el POST
+- `GET /tickets/:ticketId/attachments/:fileName?ownerUserId=` — Descarga un adjunto (stream desde ProjOP; `inline` para imágenes/PDF, `attachment` para el resto; máx. 25 MB). `fileName` debe ser un `name` devuelto por el listado
 
 Consulta los archivos de rutas en `src/routes/` para ver todos los endpoints disponibles.
 

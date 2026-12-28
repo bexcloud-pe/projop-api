@@ -2,37 +2,22 @@
 // HTTP in/out only: the upload work lives in ticket-attachments.service.
 
 const multer = require('multer');
-const pool = require('../config/db');
+const { pipeline } = require('stream');
 const { isId, ID_MESSAGE } = require('../validators/id-rules');
 const { isAllowedExtension, getExtension, matchesMagicBytes, ALLOWED_EXTENSIONS } = require('../services/projop-upload.helpers');
-const { uploadTicketAttachments } = require('../services/ticket-attachments.service');
+const {
+  uploadTicketAttachments,
+  listTicketAttachments,
+  downloadTicketAttachment: fetchTicketAttachment,
+} = require('../services/ticket-attachments.service');
+const { isSafeFileName, contentTypeFor, buildContentDisposition } = require('../services/attachment-list.helpers');
 const { ServiceError } = require('../services/service-error');
+const { assertTicketAccess } = require('../services/ticket-access');
 
 const MAX_FILES = 5;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const MAX_UPLOADED_BY_LENGTH = 120;
-
-// Ownership rule: the ticket belongs to the caller when the caller created it
-// (acs_objects.creation_user) OR the caller is an employee of the ticket's
-// company (im_projects.company_id <- im_company_employee_rel, the same
-// relation ]po[ uses to link customer contacts to their company).
-const OWNERSHIP_SQL = `
-  SELECT 1
-  FROM im_tickets t
-  JOIN im_projects p ON p.project_id = t.ticket_id
-  JOIN acs_objects o ON o.object_id = t.ticket_id
-  WHERE t.ticket_id = $1
-    AND (
-      o.creation_user = $2
-      OR EXISTS (
-        SELECT 1 FROM acs_rels r
-        WHERE r.rel_type = 'im_company_employee_rel'
-          AND r.object_id_one = p.company_id
-          AND r.object_id_two = $2
-      )
-    )
-`;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -99,14 +84,7 @@ const addTicketAttachments = async (req, res) => {
   }
 
   try {
-    const { rowCount } = await pool.query('SELECT 1 FROM im_tickets WHERE ticket_id = $1', [ticketId]);
-    if (rowCount === 0) {
-      return res.status(404).json({ error: 'Ticket not found' });
-    }
-    const owned = await pool.query(OWNERSHIP_SQL, [ticketId, ownerUserId]);
-    if (owned.rowCount === 0) {
-      return res.status(403).json({ error: 'Not allowed to attach files to this ticket' });
-    }
+    await assertTicketAccess(ticketId, ownerUserId, 'Not allowed to attach files to this ticket');
 
     // eslint-disable-next-line no-control-regex
     const cleanUploadedBy = uploadedBy.replace(/[\u0000-\u001f\u007f]/g, ' ');
@@ -128,4 +106,53 @@ const addTicketAttachments = async (req, res) => {
   }
 };
 
-module.exports = { addTicketAttachments };
+const sendServiceError = (res, err, label) => {
+  if (err instanceof ServiceError) {
+    const body = { error: err.message };
+    if (err.details) body.details = err.details;
+    return res.status(err.status).json(body);
+  }
+  console.error(`${label}:`, err);
+  return res.status(500).json({ error: 'Internal server error' });
+};
+
+// GET /tickets/:ticketId/attachments?ownerUserId=  (access checked by requireTicketAccess)
+const listTicketAttachmentsHandler = async (req, res) => {
+  try {
+    const attachments = await listTicketAttachments(req.ticketId);
+    return res.status(200).json({ attachments });
+  } catch (err) {
+    return sendServiceError(res, err, 'listTicketAttachments');
+  }
+};
+
+// GET /tickets/:ticketId/attachments/:fileName?ownerUserId=  (access checked by requireTicketAccess)
+const downloadTicketAttachment = async (req, res) => {
+  const { fileName } = req.params;
+  try {
+    // Allowlist: only names listed for THIS ticket can be requested upstream.
+    const attachments = isSafeFileName(fileName) ? await listTicketAttachments(req.ticketId) : [];
+    const attachment = attachments.find((a) => a.name === fileName);
+    if (!attachment) return res.status(404).json({ error: 'Attachment not found' });
+
+    const { stream, limiter, contentLength } = await fetchTicketAttachment(req.ticketId, attachment.name);
+
+    res.status(200);
+    res.setHeader('Content-Type', contentTypeFor(attachment.extension));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', buildContentDisposition(attachment.displayName, attachment.extension));
+    if (contentLength !== null) res.setHeader('Content-Length', String(contentLength));
+
+    pipeline(stream, limiter, res, (err) => {
+      if (err) {
+        console.error('downloadTicketAttachment stream:', err.message);
+        res.destroy(err); // headers are already sent: cut the connection instead of truncating silently
+      }
+    });
+    return undefined;
+  } catch (err) {
+    return sendServiceError(res, err, 'downloadTicketAttachment');
+  }
+};
+
+module.exports = { addTicketAttachments, listTicketAttachmentsHandler, downloadTicketAttachment };

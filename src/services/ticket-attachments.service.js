@@ -9,7 +9,9 @@
 // The session cookie is cached in memory for a few minutes. Credentials, tokens
 // and cookies are never logged.
 
+const { Readable, Transform } = require('stream');
 const config = require('../config/config');
+const pool = require('../config/db');
 const { ServiceError } = require('./service-error');
 const {
   buildStoredFileName,
@@ -18,6 +20,12 @@ const {
   extractCookieHeader,
   interpretUploadResponse,
 } = require('./projop-upload.helpers');
+const {
+  MAX_DOWNLOAD_BYTES,
+  buildAttachmentList,
+  escapeLike,
+  isSafeFileName,
+} = require('./attachment-list.helpers');
 
 const REQUEST_TIMEOUT_MS = 30000;
 const SESSION_TTL_MS = 10 * 60 * 1000;
@@ -161,4 +169,101 @@ const uploadTicketAttachments = async ({ ticketId, files, uploadedBy }) => {
   return { uploaded, failed };
 };
 
-module.exports = { uploadTicketAttachments };
+// Uploads (and only uploads) are logged in im_fs_actions (action_type_id 2420);
+// im_fs_files is empty because ]po[ keeps files on disk. Deletes are not logged,
+// so a listed file may be gone: the download handles that as a 404.
+const ACTION_TYPE_UPLOAD = 2420;
+
+/**
+ * Lists the attachments uploaded to a ticket (newest first, deduplicated by name).
+ *
+ * @returns {Promise<Array<{name: string, displayName: string, extension: string, uploadedAt: string}>>}
+ */
+const listTicketAttachments = async (ticketId) => {
+  const project = await pool.query('SELECT project_nr FROM im_projects WHERE project_id = $1', [ticketId]);
+  const ticketNr = project.rows[0] && project.rows[0].project_nr;
+  if (!ticketNr) return [];
+
+  // The LIKE is only a prefilter; buildAttachmentList re-checks whole path segments.
+  const pattern = `%/tickets/%/${escapeLike(ticketNr)}/%`;
+  const { rows } = await pool.query(
+    `SELECT file_name, action_date
+       FROM im_fs_actions
+      WHERE action_type_id = $1
+        AND file_name LIKE $2 ESCAPE '\\'`,
+    [ACTION_TYPE_UPLOAD, pattern]
+  );
+  return buildAttachmentList(rows, ticketNr);
+};
+
+const fetchAttachmentOnce = (cfg, cookie, ticketId, fileName) =>
+  fetch(`${cfg.baseUrl}/intranet/download/ticket/${ticketId}/${encodeURIComponent(fileName)}`, {
+    headers: { Cookie: cookie },
+    redirect: 'manual',
+    signal: timeoutSignal(),
+  });
+
+const isRedirect = (res) => res.status >= 300 && res.status < 400;
+
+// Aborts the stream when it goes over the cap (Content-Length may be absent or wrong).
+const capBytes = (limit) => {
+  let seen = 0;
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      seen += chunk.length;
+      if (seen > limit) return cb(new Error('Attachment exceeds the size limit'));
+      return cb(null, chunk);
+    },
+  });
+};
+
+/**
+ * Downloads one attachment from ]po[. The caller must have validated that
+ * `fileName` is in the ticket's attachment list.
+ *
+ * @returns {Promise<{ stream: Readable, limiter: Transform, contentLength: number|null }>}
+ * @throws {ServiceError} 404 file gone, 413 too large, 502 upstream problems, 503 not configured.
+ */
+const downloadTicketAttachment = async (ticketId, fileName) => {
+  if (!isSafeFileName(fileName)) throw new ServiceError(404, 'Attachment not available');
+  const cfg = getProjopConfig();
+
+  let res;
+  try {
+    res = await fetchAttachmentOnce(cfg, await getSessionCookie(cfg), ticketId, fileName);
+    if (isRedirect(res)) {
+      await res.body?.cancel();
+      res = await fetchAttachmentOnce(cfg, await getSessionCookie(cfg, { force: true }), ticketId, fileName);
+    }
+  } catch (err) {
+    if (err instanceof ServiceError) throw err;
+    console.error('downloadTicketAttachment:', err.name);
+    throw new ServiceError(502, 'Document store unreachable');
+  }
+
+  if (isRedirect(res)) {
+    await res.body?.cancel();
+    throw new ServiceError(502, 'ProjOP session is not valid');
+  }
+  if (res.status === 404) {
+    await res.body?.cancel();
+    throw new ServiceError(404, 'Attachment not available');
+  }
+  if (!res.ok || !res.body) {
+    await res.body?.cancel();
+    console.error(`downloadTicketAttachment: ticket ${ticketId} upstream status ${res.status}`);
+    throw new ServiceError(502, 'Document store error');
+  }
+
+  const length = Number(res.headers.get('content-length'));
+  const contentLength = Number.isFinite(length) && length >= 0 && res.headers.has('content-length') ? length : null;
+  if (contentLength !== null && contentLength > MAX_DOWNLOAD_BYTES) {
+    await res.body.cancel();
+    throw new ServiceError(413, 'Attachment is too large');
+  }
+
+  // The caller pipes stream -> limiter -> response with stream.pipeline so errors propagate.
+  return { stream: Readable.fromWeb(res.body), limiter: capBytes(MAX_DOWNLOAD_BYTES), contentLength };
+};
+
+module.exports = { uploadTicketAttachments, listTicketAttachments, downloadTicketAttachment };
