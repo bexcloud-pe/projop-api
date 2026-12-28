@@ -56,7 +56,6 @@ const REFERENCE_CHECKS = [
   { field: 'creatorUserId', table: 'users', column: 'user_id' },
   { field: 'typeId', table: 'im_categories', column: 'category_id' },
   { field: 'statusId', table: 'im_categories', column: 'category_id' },
-  { field: 'priorityId', table: 'im_categories', column: 'category_id' },
   { field: 'serviceCatalogId', table: 'im_categories', column: 'category_id' },
   { field: 'customerCompanyId', table: 'im_categories', column: 'category_id' },
   { field: 'customerProjectId', table: 'im_categories', column: 'category_id' },
@@ -70,6 +69,21 @@ const REFERENCE_CHECKS = [
 // ---------------------------------------------------------------------------
 // Step functions
 // ---------------------------------------------------------------------------
+
+// The priority must be an enabled 'Intranet Ticket Priority' category (any other
+// category id would be accepted by the FK-less column). 400 like other invalid ids.
+const assertPriorityValid = async (client, priorityId) => {
+  if (priorityId === undefined) return;
+  const { rowCount } = await client.query(
+    "SELECT 1 FROM im_categories WHERE category_id = $1 AND category_type = 'Intranet Ticket Priority' AND enabled_p = 't'",
+    [priorityId]
+  );
+  if (rowCount === 0) {
+    throw new ServiceError(400, 'Invalid priority', [
+      { field: 'priorityId', message: `priorityId ${priorityId} is not an enabled ticket priority` },
+    ]);
+  }
+};
 
 // Pre-check: every referenced entity exists. Returns 404 listing the missing ones.
 const assertReferencesExist = async (client, input) => {
@@ -246,6 +260,7 @@ const createTicket = async (input, { ip }) => {
     await client.query('BEGIN');
 
     await assertReferencesExist(client, input);
+    await assertPriorityValid(client, input.priorityId);
     const sla = await loadSla(client, input.slaId);
 
     const ticketNr = await nextTicketNr(client);
