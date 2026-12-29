@@ -15,6 +15,7 @@ const CURRENT_CHILD_PROJECTS_SQL = `
          c.project_name AS "projectName",
          p.project_id   AS "parentId",
          p.project_name AS "parentName",
+         c.program_id   AS "programId",
          c.start_date   AS "startDate",
          c.end_date     AS "endDate"
   FROM im_projects c

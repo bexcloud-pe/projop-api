@@ -6,7 +6,7 @@ const getServiceCatalog = async (req, res, next) => {
         const client = await pool.connect();
 
         const query = `
-            SELECT *
+            SELECT *, skill_type_id::int AS "skillTypeId"
             FROM itsm_service_catalog
             where enabled = true
         `;
